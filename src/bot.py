@@ -3,14 +3,17 @@ import logging
 import signal
 import subprocess
 from datetime import datetime
+from enum import Enum
 from json import load
 from os import getenv
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import pytz
+
 if TYPE_CHECKING:
     from types import FrameType
-    from typing import Any, Optional, Sequence
+    from typing import Any, Optional
 
 import discord
 from discord import app_commands, ui
@@ -22,6 +25,15 @@ logger = logging.Logger("Server_Status")
 logger.setLevel(logging.INFO)
 logger.addHandler(handler)
 
+class CustomColours(Enum):
+    STATUS_MESSAGE = discord.Colour.from_rgb(43, 101, 181)
+    WARNING_MESSAGE = discord.Colour.from_rgb(240, 207, 39)
+    ERROR_MESSAGE = discord.Colour.from_rgb(204, 11, 11)
+    OUTPUT_MESSAGE = discord.Colour.from_rgb(40, 9, 218)
+
+class CommandOutputType(Enum):
+    WARNING = "warning(s) were noted"
+    ERROR = "error(s) occurred"
 
 with Path("src/config.json").open() as file:
     config_file : dict[str, Any] = load(file)
@@ -36,33 +48,55 @@ signal.signal(signal.SIGTERM, sigterm_handler)
 
 #Gets the guild ID from the env file, raises error if missing
 guild_id = getenv("GUILD_ID")
-if guild_id is None: raise ValueError("Missing GUILD_ID env")
+if guild_id is None: raise KeyError("Missing GUILD_ID env")
 guild = discord.Object(int(guild_id))
 
 #Gets the bot token from the env file, raises error if missing
 bot_token = getenv("BOT_TOKEN")
-if bot_token is None: raise ValueError("Missing BOT_TOKEN env")
+if bot_token is None: raise KeyError("Missing BOT_TOKEN env")
 
 
-class Message_Embed(discord.Embed):
-    def __init__(self, title : str, message : str):
-        super().__init__(title=title, timestamp=datetime.now())
-        self.add_field(name=None,value=message)
+class Message(ui.LayoutView):
+    def __init__(self, title : str, message: str, message_type : str, colour : discord.Colour):
+        super().__init__(timeout=None)
+        body = ui.Container(accent_colour=colour)
+        body.add_item(ui.TextDisplay(content=("# " + title)))
+        body.add_item(ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small))
+        body.add_item(ui.TextDisplay(content=message))
+        message_time = datetime.now().strftime('%d/%m/%y - %H:%M:%S')
+        body.add_item(ui.TextDisplay(content=("-# " + message_type + " • " + message_time)))
+        self.add_item(body)
 
-class Warn_Embed(discord.Embed):
-    def __init__(self, warn_message : str, command : str):
-        super().__init__(colour=discord.colour.Colour.dark_gold(),  title="Command Warning", timestamp=datetime.now())
-        self.add_field(name=None, value="#WARN")
-        self.add_field(name="Command", value=f"While executing the command : {command} a warning occurred")
-        self.add_field(name="Warn Message", value=warn_message)
+
+class Connection_Message(Message):
+    def __init__(self, title: str, message: str, message_type: str):
+        super().__init__(title, message, message_type, CustomColours.STATUS_MESSAGE.value)
+
+class Command_Message(Message):
+    def __init__(self, command : str, output : list[str], output_type : CommandOutputType, colour: discord.Colour):
+        message_type = "Command " + output_type.name.capitalize()
+        opening_line = f"While executing the above command the following {output_type.value}:\n"
+        for i in range(len(output)):
+            output_line = output[i]
+            output[i] = "- " + output_line
+        message = opening_line + "\n".join(output)
+        super().__init__(command, message, message_type, colour)
 
 
-class Error_Embed(discord.Embed):
-    def __init__(self, error_message : str, command : str):
-        super().__init__(colour=discord.colour.Colour.red(),  title="Command Error", timestamp=datetime.now())
-        self.add_field(name=None,value="#ERROR")
-        self.add_field(name="Command", value=f"While executing the command : {command} an error occurred")
-        self.add_field(name="Error Message", value=error_message)
+class Command_Output(Message):
+    def __init__(self, command:str, message: str):
+        super().__init__(command, message, "Command Response", CustomColours.OUTPUT_MESSAGE.value)
+
+
+class Command_Warning(Command_Message):
+    def __init__(self, command: str, warnings: list[str]):
+        super().__init__(command, warnings, CommandOutputType.WARNING, CustomColours.WARNING_MESSAGE.value)
+
+
+class Command_Error(Command_Message):
+    def __init__(self, command: str, errors: list[str]):
+        super().__init__(command, errors, CommandOutputType.ERROR, CustomColours.ERROR_MESSAGE.value)
+
 
 
 #The main bot class
@@ -78,9 +112,23 @@ class Server_Status_Bot(commands.Bot):
 
 
     #When the bot has loaded log this and then try to sync commands with the specified guild
-    async def on_ready(self) -> None:
+    async def setup_hook(self) -> None:
         logger.info("Logged in as %s", self.user)
+
         try:
+            global_commands_list = self.tree.get_commands()
+            if len(global_commands_list) != 0:
+                global_command_names = []
+                for i in global_commands_list: global_command_names.append(i.name)
+                logger.info("Commands present in Test Guild")
+                logger.info("Attempting to sync %s commands globally\n%s", len(global_commands_list), "\n".join(global_command_names))
+                synced_global = await self.tree.sync()
+                logger.info("Synced %s commands with all guilds", len(synced_global))
+            else:
+                logger.info("No Global Commands")
+
+            self.tree.copy_global_to(guild=self.guild)
+
             test_commands_list  = self.tree.get_commands(guild=self.guild)
             if len(test_commands_list) != 0:
                 test_command_names = []
@@ -92,40 +140,34 @@ class Server_Status_Bot(commands.Bot):
             else:
                 logger.info("No Test Commands")
 
-
-            global_commands_list = self.tree.get_commands()
-            if len(global_commands_list) != 0:
-                global_command_names = []
-                for i in test_commands_list: global_command_names.append(i.name)
-                logger.info("Commands present in Test Guild")
-                logger.info("Attempting to sync %s commands globally\n%s", len(test_commands_list), "\n".join(global_command_names))
-                synced_test = await self.tree.sync()
-                logger.info("Synced %s commands with all guilds", len(synced_test))
-            else:
-                logger.info("No Global Commands")
-
         except Exception as e:
             logger.error(e)
 
         notification_channel = self.get_channel(self.notification_channel_id)
         if notification_channel is None: raise ValueError("No notification channel given")
         if not(isinstance(notification_channel , discord.channel.TextChannel)): raise ValueError("Notification Channel must be a normal text channel")
-
         self.notification_channel = notification_channel
-        await self.notification_channel.send(embed=Message_Embed("Sever Status - Connection Update", "Server Status Bot successfully connected to discord"))
+
+        return await super().setup_hook()
+
+    async def on_ready(self) -> None:
+        await self.notification_channel.send(view=Message("Sever Status", "Server Status Bot successfully connected to discord", "Connection Update", CustomColours.STATUS_MESSAGE.value))
 
     async def close(self) -> None:
-        await self.notification_channel.send(embed=Message_Embed("Sever Status - Connection Update", "Server Status Bot restarting"))
+        await self.notification_channel.send(view=Message("Sever Status", "Server Status Bot shutting down", "Connection Update", CustomColours.STATUS_MESSAGE.value))
         return await super().close()
 
 
 bot = Server_Status_Bot(config_file["notification_channel"], guild)
 
-@bot.tree.command(name="check_local_connection",description="Pings the IP address in the config file to check if the local LAN is connected properly", guild=bot.guild)
+@bot.tree.command(name="check_local_connection",description="Pings the IP address in the config file to check if the local LAN is connected properly")
 async def check_local_connection(interaction : discord.Interaction) -> None:
     logger.info("Check Local Connection Triggered, checking local connection")
-    ping = subprocess.run(["ping",config_file["ping_ip"]], stdout=subprocess.PIPE, text=True, timeout=5)
-    output = ping.stdout.splitlines()
+    ping = subprocess.Popen(["ping",config_file["ping_ip"]], stdout=subprocess.PIPE, text=True)
+    await asyncio.sleep(10)
+    ping.terminate()
+    assert ping.stdout is not None
+    output = ping.stdout.readlines()
     j = -1
     for i in range(len(output)):
         if output[i].find("---") != -1:
@@ -133,14 +175,13 @@ async def check_local_connection(interaction : discord.Interaction) -> None:
             break
     if j == -1:
         logger.error("Ping Command Failed, Expected Identifier Not Found")
-        await interaction.response.send_message(embed=Error_Embed("Usage of Ping Command Failed, Expected Successful command identifier not found","Check Local Connection"))
-        await interaction.followup.send(embed=Error_Embed(f"Command Output follows:\n{output}","Check Local Connection"))
+        logger.error("Command Output Follows: %s" , output)
+        await interaction.response.send_message(view=Command_Error("Check Local Connection",["Usage of Ping Command Failed, Expected Successful command identifier not found"]))
         return
     info_line = output[j]
     stat_line = output[j+1]
 
-    output_type : str = "clear"
-    output_message : list[str] = []
+    warning_messages : list[str] = []
 
     info_data = info_line.split(", ") #w packets transmitted, x received, y% packet loss, time zms
     info : dict[str,int]= {}
@@ -159,31 +200,27 @@ async def check_local_connection(interaction : discord.Interaction) -> None:
 
 
     if info["loss"] > 25:
-        output_type = "warn"
-        output_message.append(f"Significant packet loss: {info['loss']}%")
+        warning_messages.append(f"Significant packet loss: {info['loss']}%")
     if stats["min"] > 0.7 or stats["max"] > 1.5 or stats["avg"] > 1.0:
-        output_type = "warn"
-        output_message.append(f"Abnormal response time: Max={stats['max']}, Min={stats['min']}, Avg={stats['avg']}")
+        warning_messages.append(f"Abnormal response time: Max={stats['max']}, Min={stats['min']}, Avg={stats['avg']}")
     if info["transmitted"] < 4:
-        output_type = "warn"
-        output_message.append(f"Minimal Packets sent ({info['transmitted']}) data may be unreliable")
+        warning_messages.append(f"Minimal Packets sent ({info['transmitted']}) data may be unreliable")
 
+    await interaction.response.send_message(view=Command_Output("Check Local Connection","Connection is up and running"))
+    logger.info("Successful check of local connection")
 
-    if output_type == "warn":
-        output_embed = Warn_Embed("\n".join(output_message),"Check Local Connection")
-    elif output_type == "clear":
-        output_embed = Message_Embed("Check Local Connection","Local Connection is Okay, No issues Detected")
-    else:
-        raise Exception(f"Unknown Output Type : {output_type}")
+    if len(warning_messages) > 0:
+        logger.warning("Problems Checking Local connection")
+        logger.warning("Warnings as follows \n%s", "\n".join(warning_messages))
+        await interaction.followup.send(view=Command_Warning("Check Local Connection",warning_messages))
 
-    await interaction.response.send_message(embed=output_embed)
     return
 
 
-@bot.tree.command(name="get_time",description="Gets the local time according to the Pi", guild=bot.guild)
+@bot.tree.command(name="get_time",description="Gets the local time according to the Pi")
 async def get_time(interaction: discord.Interaction) -> None:
     logger.info("Get Time triggered, getting system time")
-    await interaction.response.send_message(f"{datetime.now()}")
+    await interaction.response.send_message(view=Command_Output("Get_Time",datetime.now(pytz.timezone("Europe/London")).strftime("%H:%M:%S:%f %z")))
     return
 
 
