@@ -127,7 +127,7 @@ class Server_Status_Bot(commands.Bot):
             else:
                 logger.info("No Global Commands")
 
-            self.tree.copy_global_to(guild=self.guild)
+            #self.tree.copy_global_to(guild=self.guild)
 
             test_commands_list  = self.tree.get_commands(guild=self.guild)
             if len(test_commands_list) != 0:
@@ -158,11 +158,13 @@ class Server_Status_Bot(commands.Bot):
         return await super().close()
 
 
+
 bot = Server_Status_Bot(config_file["notification_channel"], guild)
 
 @bot.tree.command(name="check_local_connection",description="Pings the IP address in the config file to check if the local LAN is connected properly")
 async def check_local_connection(interaction : discord.Interaction) -> None:
     logger.info("Check Local Connection Triggered, checking local connection")
+    await interaction.response.defer()
     ping = subprocess.Popen(["ping",config_file["ping_ip"]], stdout=subprocess.PIPE, text=True)
     await asyncio.sleep(10)
     ping.terminate()
@@ -176,7 +178,7 @@ async def check_local_connection(interaction : discord.Interaction) -> None:
     if j == -1:
         logger.error("Ping Command Failed, Expected Identifier Not Found")
         logger.error("Command Output Follows: %s" , output)
-        await interaction.response.send_message(view=Command_Error("Check Local Connection",["Usage of Ping Command Failed, Expected Successful command identifier not found"]))
+        await interaction.followup.send(view=Command_Error("Check Local Connection", ["Usage of Ping Command Failed, Expected Successful command identifier not found"]))
         return
     info_line = output[j]
     stat_line = output[j+1]
@@ -206,7 +208,7 @@ async def check_local_connection(interaction : discord.Interaction) -> None:
     if info["transmitted"] < 4:
         warning_messages.append(f"Minimal Packets sent ({info['transmitted']}) data may be unreliable")
 
-    await interaction.response.send_message(view=Command_Output("Check Local Connection","Connection is up and running"))
+    await interaction.followup.send(view=Command_Output("Check Local Connection","Connection is up and running"))
     logger.info("Successful check of local connection")
 
     if len(warning_messages) > 0:
