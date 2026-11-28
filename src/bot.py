@@ -143,7 +143,7 @@ class Server_Status_Bot(commands.Bot):
         except Exception as e:
             logger.error(e)
 
-        notification_channel = self.get_channel(self.notification_channel_id)
+        notification_channel = await self.fetch_channel(self.notification_channel_id)
         if notification_channel is None: raise ValueError("No notification channel given")
         if not(isinstance(notification_channel , discord.channel.TextChannel)): raise ValueError("Notification Channel must be a normal text channel")
         self.notification_channel = notification_channel
