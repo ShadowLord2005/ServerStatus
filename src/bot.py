@@ -168,6 +168,7 @@ async def check_local_connection(interaction : discord.Interaction) -> None:
     ping = subprocess.Popen(["ping",config_file["ping_ip"]], stdout=subprocess.PIPE, text=True)
     await asyncio.sleep(10)
     ping.terminate()
+    await asyncio.sleep(2)
     assert ping.stdout is not None
     output = ping.stdout.readlines()
     j = -1
